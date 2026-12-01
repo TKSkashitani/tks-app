@@ -198,6 +198,29 @@ button{font-family:inherit}
       </div>
       <span style="font-size:11px;color:#999">※「取引先を登録/更新」すると次回から自動で選ばれます</span>
     </div>
+    <div style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <span class="fld-label" style="margin:0">請求書の型紙（書式）</span>
+      <select id="invTpl" onchange="onTplChange()" style="border:1.5px solid #D4D4D4;border-radius:6px;padding:6px 10px;font-size:13px;font-family:inherit;background:#fff">
+        <option value="tks">TKS標準（1枚ずつ・振込先入り）</option>
+        <option value="fujimac">フジマック明細一覧（請求明細書・月まとめ）</option>
+      </select>
+      <span style="font-size:11px;color:#999">※取引先ごとに記憶（登録/更新で保存）。後から型紙を追加できます</span>
+    </div>
+    <div id="fujimacBar" style="display:none;margin-top:10px;padding:10px 12px;background:#fff6f6;border:1px solid #f3c3c3;border-radius:8px;align-items:center;gap:10px;flex-wrap:wrap">
+      <span class="fld-label" style="margin:0">台帳から自動集計</span>
+      <select id="fjOffice" style="border:1.5px solid #D4D4D4;border-radius:6px;padding:6px 8px;font-size:13px;font-family:inherit;background:#fff">
+        <option value="（株）フジマック大阪営業第一部">大阪営業第一部（1G）</option>
+        <option value="（株）フジマック大阪営業第二部">大阪営業第二部（2G）</option>
+        <option value="（株）フジマック大阪堺営業所">大阪堺営業所</option>
+        <option value="（株）フジマック和歌山営業所">和歌山営業所</option>
+        <option value="（株）フジマック京都営業所">京都営業所</option>
+        <option value="（株）フジマック神戸営業所">神戸営業所</option>
+        <option value="（株）フジマック姫路営業所">姫路営業所</option>
+      </select>
+      <input type="month" id="fjMonth" style="border:1.5px solid #D4D4D4;border-radius:6px;padding:5px 8px;font-size:13px;font-family:inherit">
+      <button class="btn btn-sm btn-red" onclick="loadFujimac()">📥 台帳から読込</button>
+      <span id="fjStatus" style="font-size:11px;color:#999"></span>
+    </div>
   </div>
 
   <!-- ③ 明細 -->
@@ -327,6 +350,33 @@ const APP_VERSION = 'v2.3';
 
 // ───────────────────────────── 状態 ─────────────────────────────
 let tab='見積書';
+// ── 請求書の型紙（書式）レジストリ ── 新しい書式はここに1件足すだけ＋UIの<option>を1行追加
+const INV_TEMPLATES={
+  'tks':     { label:'TKS標準',          mode:'standard' },
+  'fujimac': { label:'フジマック明細一覧', mode:'meisai', rowsPerPage:34 },
+};
+let invTpl='tks';
+function curTpl(){ return INV_TEMPLATES[invTpl] || INV_TEMPLATES['tks']; }
+function updateFujimacBar(){ const b=document.getElementById('fujimacBar'); if(b) b.style.display=(invTpl==='fujimac'?'flex':'none'); }
+function setTpl(v){ invTpl = INV_TEMPLATES[v] ? v : 'tks'; const el=document.getElementById('invTpl'); if(el) el.value=invTpl; updateFujimacBar(); }
+function onTplChange(){ invTpl=document.getElementById('invTpl').value; updateFujimacBar(); markDirty(true); renderPreview(); }
+async function loadFujimac(){
+  const office=document.getElementById('fjOffice').value;
+  const month=document.getElementById('fjMonth').value; // YYYY-MM
+  const st=document.getElementById('fjStatus');
+  if(!month){ if(st) st.textContent='対象月を選んでください'; return; }
+  if(st) st.textContent='読込中…';
+  try{
+    const j=await api({action:'fujimacMeisai',office,month});
+    if(!j||j.status!=='ok'){ if(st) st.textContent='エラー：'+((j&&j.message)||'不明'); return; }
+    const rows=j.rows||[];
+    const monthLabel=month.replace('-',' / ')+' 月分';
+    fujimacData={ sample:false, client:office, month:monthLabel, rows:rows };
+    const cn=document.getElementById('cName'); if(cn) cn.value=office;
+    if(st) st.textContent=rows.length+'件 読込みました（税込 ¥'+fmtNum(Math.floor((j.total||0)*1.1))+'）';
+    markDirty(true); renderPreview();
+  }catch(e){ if(st) st.textContent='通信エラー：'+e.message; }
+}
 let clients=[];           // 取引先マスタ（シート由来）
 let showHanko=true;
 let monoMode=false;
@@ -538,6 +588,7 @@ function resetForm(){
   $('payment').value='納品後30日以内'; $('payment-custom-wrap').style.display='none';
   $('taxRate').value='10';
   setMethod('データ');
+  setTpl('tks');
   docMeta={dataSent:'',paperSent:'',invIssued:'',estIssued:'',delIssued:'',createdAt:'',updatedAt:'',jobIds:''};
   selectedJobIds=[]; existsOnServer=false; dirty=false;
   $('itemBody').innerHTML='';rowId=0;addRow();
@@ -716,13 +767,14 @@ document.addEventListener('click',e=>{ if(!e.target.closest('#client-dd')&&e.tar
 function selectClient(c){
   $('cName').value=c.name; $('cDept').value=c.dept||''; $('cAddr').value=c.addr||'';
   setMethod(c.method||'データ');
+  setTpl(c.tpl||'tks');
   $('client-dd').style.display='none';
   markDirty(true); renderSubmitCard(); renderPreview();
 }
 async function saveClient(){
   const name=$('cName').value.trim();
   if(!name){showToast('取引先名を入力してください');return;}
-  const client={name,dept:$('cDept').value.trim(),addr:$('cAddr').value.trim(),method:getMethod()};
+  const client={name,dept:$('cDept').value.trim(),addr:$('cAddr').value.trim(),method:getMethod(),tpl:invTpl};
   try{
     const j=await api({action:'saveClient',client});
     if(j.status==='ok'){clients=j.clients||clients;localStorage.setItem('tks_clients_v2',JSON.stringify(clients));showToast('取引先を登録しました ✓（渡し方：'+client.method+'）');}
@@ -846,7 +898,89 @@ function exportCSV(){
 // ───────────────────────────── プレビュー ─────────────────────────────
 let previewTimer=null;
 function renderPreview(){ clearTimeout(previewTimer); previewTimer=setTimeout(renderPreviewNow,120); }
+
+// ── フジマック明細一覧（請求明細書）テンプレート ── データは第2段階で台帳から自動集計
+let fujimacData = {
+  sample:true, client:'（株）フジマック大阪営業第一部',
+  rows:[
+    {no:'',date:'2026/08/03',work:'天ぷらフライヤー修理',site:'青空blue大丸心斎橋店',keihi:3000,sagyo:15000},
+    {no:'',date:'2026/08/03',work:'プレハブ冷凍庫 扉、扉枠取替工事一式',site:'京セラドーム5F倉庫',keihi:0,sagyo:452000},
+    {no:'0277-05-400-6',date:'2026/08/07',work:'配膳車修理一式',site:'JCHO 大阪病院 栄養管理室',keihi:2000,sagyo:17000},
+    {no:'0277-07-146-6',date:'2026/08/18',work:'IHローテーブル入替工事一式',site:'大阪王 長吉長原店',keihi:20000,sagyo:75000},
+    {no:'0277-07-236-6',date:'2026/08/20',work:'コンビオーブン修理',site:'リーガロイヤルホテル 28Fクラウン',keihi:2000,sagyo:13000},
+    {no:'0277-07-439-6',date:'2026/08/01',work:'コーヒーブリューワー修理',site:'スターバックスコーヒーLINKS UMEDA8階店',keihi:3000,sagyo:15000},
+    {no:'0277-07-464-6',date:'2026/08/07',work:'配膳車2台、バリオ見積作業一式',site:'特別養護老人ホーム オアシス寿安',keihi:15000,sagyo:130000},
+    {no:'0277-07-465-6',date:'2026/08/05',work:'厨房機器移設、撤去工事',site:'特別養護老人ホームザイオン大阪港',keihi:30000,sagyo:85000},
+    {no:'0277-08-033-6',date:'2026/08/08',work:'コンビオーブン工事',site:'ドーミーインPREMIUMなんば',keihi:20000,sagyo:160000},
+    {no:'0277-08-151-6',date:'2026/08/25',work:'洗浄機入替工事',site:'スタバ京橋京阪モール',keihi:10000,sagyo:95000},
+    {no:'0277-08-268-6',date:'2026/08/24',work:'ジェットプレスト修理',site:'がんこ難波本店',keihi:1000,sagyo:60000},
+    {no:'0277-08-270-6',date:'2026/08/27',work:'コンビオーブン修理一式',site:'ホテル日航大阪',keihi:0,sagyo:55000},
+    {no:'0424-07-017-6',date:'2026/08/05',work:'ガスフライヤー2台入替工事',site:'ロイヤルホスト帝塚山店',keihi:2000,sagyo:90000},
+    {no:'0424-08-006-6',date:'2026/08/25',work:'中華レンジ移設・復旧、配管工事一式',site:'ヒルトン大阪',keihi:0,sagyo:306000},
+  ]
+};
+function renderMeisaiPreview(){
+  const R = monoMode ? '#1a1a1a' : '#E8000D';
+  const d = fujimacData, rows = d.rows||[];
+  const client = ($('cName').value||'').trim() || d.client;
+  let month = d.month || '';
+  if(!month){ const dd = $('docDate').value; if(dd){ const m=dd.split('-'); if(m.length>=2) month = m[0]+' / '+Number(m[1])+' 月分'; } }
+  const sub = rows.reduce((s,r)=> s+(Number(r.keihi)||0)+(Number(r.sagyo)||0), 0);
+  const tax = Math.floor(sub*0.1), total = sub+tax, yen=n=>'¥'+fmtNum(n);
+  const PER = curTpl().rowsPerPage||34, pageCount=Math.max(1,Math.ceil(rows.length/PER));
+  const header=()=>`
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px">
+      <div style="position:relative">
+        <img src="${LOGO}" style="height:36px;display:block;margin-bottom:6px;${monoMode?'filter:grayscale(1) brightness(0);':''}">
+        <div style="font-size:12px;font-weight:700;color:#333">${CO.name}</div>
+        <div style="font-size:9px;color:#222;line-height:1.85">${CO.zip}　${CO.addr}<br>TEL ${CO.tel}　FAX ${CO.fax}　登録番号 T3120101071074<br>大阪シティ信用金庫 長吉支店　普通 1041866</div>
+        ${showHanko?`<img src="${HANKO_SRC}" style="position:absolute;bottom:-12px;left:168px;width:88px;height:88px;opacity:.9;${monoMode?'filter:grayscale(1);':''}">`:''}
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:21px;font-weight:900;color:${R};letter-spacing:.16em;border-bottom:2px solid ${R};padding-bottom:5px;margin-bottom:6px">請求明細書</div>
+        <div style="font-size:12px;font-weight:700;margin-bottom:8px">${esc(month)}</div>
+        <div style="border:1.5px solid ${R};border-radius:6px;padding:7px 14px;background:${R}0d;min-width:210px;text-align:left">
+          <div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span style="color:#555">合計（税抜）</span><span>${yen(sub)}</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span style="color:#555">消費税（10%）</span><span>${yen(tax)}</span></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid ${R};margin-top:4px;padding-top:5px"><span style="font-size:10px;font-weight:700">税込合計</span><span style="font-size:17px;font-weight:900;color:${R}">${yen(total)}</span></div>
+        </div>
+      </div>
+    </div>
+    <div style="margin:2px 0 6px"><span style="font-size:17px;font-weight:700;border-bottom:2px solid #111;padding:0 20px 2px 2px">${esc(client)}</span><span style="font-size:12px;margin-left:8px">御中</span></div>`;
+  const cols=[['依頼No.','center',false],['作業日','center',false],['作業内容','left',true],['現場名','left',false],['経費','right',false],['作業費','right',false],['合計','right',false]];
+  const thead=()=>`<tr>${cols.map(c=>`<th style="padding:5px 6px;text-align:${c[1]};font-size:9px;font-weight:700;color:#fff;background:${c[2]?R:'#2a2a2a'};white-space:nowrap;border-right:1px solid rgba(255,255,255,.14)">${c[0]}</th>`).join('')}</tr>`;
+  const rowH=(r,idx)=>{ const t=(Number(r.keihi)||0)+(Number(r.sagyo)||0);
+    return `<tr style="background:${idx%2?'#fafafa':'#fff'};border-bottom:1px solid #eee">
+      <td style="padding:3px 6px;font-size:8px;color:#777;white-space:nowrap">${esc(r.no||'')}</td>
+      <td style="padding:3px 6px;font-size:8.5px;color:#555;text-align:center;white-space:nowrap">${esc(r.date||'')}</td>
+      <td style="padding:3px 6px;font-size:9.5px;font-weight:500">${esc(r.work||'')}</td>
+      <td style="padding:3px 6px;font-size:9px;color:#333">${esc(r.site||'')}</td>
+      <td style="padding:3px 6px;font-size:9px;text-align:right;white-space:nowrap">${r.keihi?yen(r.keihi):'—'}</td>
+      <td style="padding:3px 6px;font-size:9px;text-align:right;white-space:nowrap">${yen(r.sagyo||0)}</td>
+      <td style="padding:3px 6px;font-size:9px;text-align:right;font-weight:700;white-space:nowrap">${yen(t)}</td>
+    </tr>`; };
+  const totalsBlock=()=>`<div style="display:flex;justify-content:flex-end;margin-top:8px">
+      <div style="width:260px;border-top:2px solid ${R}">
+        <div style="display:flex;justify-content:space-between;padding:4px 10px;font-size:10.5px;border-bottom:1px solid #f0f0f0"><span style="color:#555">合計（税抜）</span><span>${yen(sub)}</span></div>
+        <div style="display:flex;justify-content:space-between;padding:4px 10px;font-size:10.5px;border-bottom:1px solid #f0f0f0"><span style="color:#555">消費税（10%）</span><span>${yen(tax)}</span></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:${R}0d"><span style="font-size:10px;font-weight:700">税込合計</span><span style="font-size:15px;font-weight:900;color:${R}">${yen(total)}</span></div>
+      </div>
+    </div>`;
+  let pages=[];
+  for(let p=0;p<pageCount;p++){
+    const slice=rows.slice(p*PER,(p+1)*PER), isLast=p===pageCount-1;
+    pages.push(`<div style="padding:22mm 12mm 12mm;font-family:'Noto Sans JP',sans-serif;color:#1a1a1a;background:#fff;width:210mm;min-height:297mm;box-sizing:border-box;box-shadow:0 2px 12px rgba(0,0,0,.2);display:inline-block;vertical-align:top;text-align:left;margin-bottom:24px">
+      ${header()}
+      <table style="width:100%;border-collapse:collapse"><thead>${thead()}</thead><tbody>${slice.map((r,i)=>rowH(r,i)).join('')}</tbody></table>
+      ${isLast?totalsBlock():''}
+      ${isLast&&d.sample?`<div style="margin-top:10px;font-size:9px;color:#999;text-align:right">※サンプル表示（全件は第2段階で台帳から自動集計して入ります）</div>`:''}
+      <div style="margin-top:6px;font-size:8.5px;color:#aaa;text-align:right">${CO.name}　${p+1} / ${pageCount}</div>
+    </div>`);
+  }
+  $('preview-content').innerHTML = pages.join('');
+}
 function renderPreviewNow(){
+  if(tab==='請求書' && curTpl().mode==='meisai'){ renderMeisaiPreview(); return; }
   const R = monoMode ? '#1a1a1a' : '#E8000D';
   const rows=getRows();
   const no=$('docNo').value, date=$('docDate').value, date3=$('date3').value, staff=$('field4').value;
